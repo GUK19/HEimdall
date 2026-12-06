@@ -43,6 +43,7 @@ MasterMode g_masterMode = MasterMode::Setup;
 bool g_masterEnabled = false;
 bool g_storageReady = false;
 
+bool g_setupFromAdd = false; // Add 버튼을 통해 마스터 암호 설정을 시작했는지 확인.
 
 ///////////////////////////////////////////////////////////////////////
 
@@ -73,7 +74,7 @@ constexpr int ID_PM_SHOW = 2007;
 //마스터 암호용 추가 시작
 constexpr int ID_PM_MASTER = 2008;
 constexpr int ID_PM_MASTER_DELETE = 2009;
-
+constexpr int ID_PM_MASTER_GUIDE = 2010;
 constexpr int ID_MASTER_INPUT = 2101;
 constexpr int ID_MASTER_CONFIRM = 2102;
 constexpr int ID_MASTER_SHOW = 2103;
@@ -920,7 +921,19 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam)
         ShowWindow(masterDeleteButton, SW_HIDE);
         EnableWindow(masterDeleteButton, FALSE);
         // ===== 마스터 암호 삭제 버튼 추가 끝 =====
+        // ===== 마스터 암호 설정 안내 문구 추가 시작 =====
+        HWND masterGuide = CreateControl(
+            hWnd,
+            L"STATIC",
+            L"마스터 암호를 먼저 설정해 주세요!",
+            SS_CENTERIMAGE,
+            0,
+            205, 403, 325, 32,
+            ID_PM_MASTER_GUIDE
+        );
 
+        ShowWindow(masterGuide, SW_HIDE);
+        // ===== 마스터 암호 설정 안내 문구 추가 끝 =====
         g_listBox = CreateControl(
             hWnd, L"LISTBOX", L"",
             WS_TABSTOP | WS_VSCROLL | LBS_NOTIFY,
@@ -983,6 +996,11 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam)
         {
             g_storageReady = true;
             RefreshListBox();
+            // 마스터 암호가 설정되지 않은 경우 안내 문구 표시.
+            ShowWindow(
+                GetDlgItem(hWnd, ID_PM_MASTER_GUIDE),
+                SW_SHOW
+            );
         }
         else
         {
@@ -1102,7 +1120,20 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam)
 
                 break;
             }
+            else
+            {
+                // Master password setup required.
+                WipeText(password);
 
+                ShowMasterPasswordWindow(
+                    hWnd,
+                    MasterMode::Setup
+                );
+
+                break;
+            }
+
+            /*
             // Plaintext mode.
             if (!SaveEntryToRegistry(
                 g_nextId,
@@ -1122,7 +1153,7 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam)
 
             g_entries.push_back({
                 g_nextId, name, password
-                });
+            });
 
             WipeText(password);
 
@@ -1134,9 +1165,10 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam)
             SetWindowTextW(g_passwordEdit, L"");
 
             break;
+            */
         }
 
-            // Load the selected password
+        // Load the selected password
             case ID_PM_LOAD:
             {
                 LRESULT index = SendMessageW(
@@ -1286,6 +1318,8 @@ INT_PTR CALLBACK About(HWND hDlg, UINT message, WPARAM wParam, LPARAM lParam)
     }
     return (INT_PTR)FALSE;
 }
+
+
 void ShowMasterPasswordWindow(
     HWND parent,
     MasterMode mode)
@@ -1386,6 +1420,8 @@ void ShowMasterPasswordWindow(
     SetForegroundWindow(window);
     SetFocus(g_masterInput);
 }
+
+
 LRESULT CALLBACK MasterWndProc(
     HWND hWnd,
     UINT message,
@@ -1853,6 +1889,11 @@ LRESULT CALLBACK MasterWndProc(
                 if (success)
                 {
                     g_masterEnabled = true;
+                    // 마스터 암호 설정에 성공하면 안내 문구 숨기기.
+                    ShowWindow(
+                        GetDlgItem(owner, ID_PM_MASTER_GUIDE),
+                        SW_HIDE
+                    );
 
                     SetWindowTextW(
                         g_statusLabel,
@@ -1865,6 +1906,7 @@ LRESULT CALLBACK MasterWndProc(
                     );
 
                     // 마스터 암호 삭제 버튼 표시 및 활성화.
+                    /*
                     ShowWindow(
                         GetDlgItem(owner, ID_PM_MASTER_DELETE),
                         SW_SHOW
@@ -1874,6 +1916,7 @@ LRESULT CALLBACK MasterWndProc(
                         GetDlgItem(owner, ID_PM_MASTER_DELETE),
                         TRUE
                     );
+                    */
                 }
             }
 
@@ -1907,6 +1950,7 @@ LRESULT CALLBACK MasterWndProc(
                     );
                     ///////////////////////////////////////////////////////////////////
                     // 마스터 암호 인증에 성공한 경우 삭제 버튼 표시.
+                    /*
                     ShowWindow(
                         GetDlgItem(owner, ID_PM_MASTER_DELETE),
                         SW_SHOW
@@ -1916,6 +1960,7 @@ LRESULT CALLBACK MasterWndProc(
                         GetDlgItem(owner, ID_PM_MASTER_DELETE),
                         TRUE
                     );
+                    */
                     /////////////////////////////////////////////////////////////////////
                 }
             }
@@ -2322,7 +2367,11 @@ LRESULT CALLBACK RecoveryWndProc(
             // 암호관리자 상태 초기화.
             g_masterEnabled = false;
             g_storageReady = true;
-
+            // 마스터 암호 설정 안내 문구 다시 표시.
+            ShowWindow(
+                GetDlgItem(mainWindow, ID_PM_MASTER_GUIDE),
+                SW_SHOW
+            );
             // 마스터 암호 설정 버튼 이름 복원.
             SetWindowTextW(
                 GetDlgItem(mainWindow, ID_PM_MASTER),
