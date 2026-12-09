@@ -1269,6 +1269,13 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam)
                 hWnd,
                 MasterMode::Unlock
             );
+
+            // 잠금 해제 창을 생성하지 못한 경우
+            // 암호 관리자를 종료합니다.
+            if (!g_masterWindow)
+            {
+                DestroyWindow(hWnd);
+            }
         }
 
         return 0;
@@ -2156,7 +2163,7 @@ LRESULT CALLBACK MasterWndProc(
         // Cancel
         case ID_MASTER_CANCEL:
         {
-            DestroyWindow(hWnd);
+            SendMessageW(hWnd, WM_CLOSE, 0, 0);
             return 0;
         }
         }
@@ -2166,7 +2173,24 @@ LRESULT CALLBACK MasterWndProc(
 
     case WM_CLOSE:
     {
-        DestroyWindow(hWnd);
+        HWND owner = GetWindow(hWnd, GW_OWNER);
+
+        // 잠금 해제에 성공하지 않은 상태에서 창을 닫으면
+        // 암호 관리자 전체를 종료합니다.
+        bool closeProgram =
+            g_masterMode == MasterMode::Unlock &&
+            !g_storageReady;
+
+        // 현재 창을 먼저 제거합니다.
+        if (DestroyWindow(hWnd))
+        {
+            // 잠금 해제 창의 제거가 완료된 후
+            // 암호 관리자 메인 창을 제거합니다.
+            if (closeProgram && owner && IsWindow(owner))
+            {
+                DestroyWindow(owner);
+            }
+        }
         return 0;
     }
 
@@ -2190,17 +2214,14 @@ LRESULT CALLBACK MasterWndProc(
         g_masterConfirm = nullptr;
         g_masterOk = nullptr;
 
-        if (owner)
+        if (owner && IsWindow(owner))
         {
-            EnableWindow(owner, TRUE);
-
-            if (g_masterMode == MasterMode::Unlock &&
-                !g_storageReady)
+            // 잠금 해제에 성공하지 않은 경우에는
+            // 메인 창을 다시 활성화하지 않습니다.
+            if (!(g_masterMode == MasterMode::Unlock &&
+                !g_storageReady))
             {
-                DestroyWindow(owner);
-            }
-            else
-            {
+                EnableWindow(owner, TRUE);
                 SetForegroundWindow(owner);
                 SetActiveWindow(owner);
             }
