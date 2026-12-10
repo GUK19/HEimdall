@@ -53,6 +53,7 @@ bool ParseEntryNumber(
     if (text.empty())
         return false;
 
+
     unsigned int result = 0;
     const unsigned int maximum =
         (std::numeric_limits<unsigned int>::max)();
