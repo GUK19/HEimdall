@@ -4,6 +4,7 @@
 #include "framework.h"
 #include "PasswordManager.h"
 #include "PasswordCrypto.h"
+#include "HybridCrypto.h"
 
 #include <string>
 #include <vector>
@@ -22,7 +23,7 @@ WCHAR szWindowClass[MAX_LOADSTRING];            // 기본 창 클래스 이름�
 
 
 
-std::vector<PasswordEntry> g_entries; // 실행 중 메모리에 보관하는 전체 항목 목록.
+std::vector<HybridEntry> g_entries; // 암호화 모드: Record ID, 서비스명, 파일 식별자만 보관.
 
 unsigned int g_nextId = 1; // 다음에 저장할 항목 ID (예: 마지막 ID가 3면 다음은 4).
 
@@ -35,6 +36,8 @@ enum class MasterMode {
     Setup,
     Unlock,
     EncryptAdd,
+    EncryptLoad,
+    EncryptDelete,
     DeleteMaster,
     ChangeMaster
 };
@@ -48,6 +51,7 @@ bool g_setupFromAdd = false; // Add 버튼을 통해 마스터 암호 설정을 
 ///////////////////////////////////////////////////////////////////////
 
 HWND g_nameEdit = nullptr;
+HWND g_usernameEdit = nullptr;
 
 HWND g_passwordEdit = nullptr;
 HWND g_listBox = nullptr;
@@ -64,6 +68,7 @@ bool g_showPassword = false;
 
 // Control IDs
 constexpr int ID_PM_NAME = 2001;
+constexpr int ID_PM_USERNAME = 2011;
 constexpr int ID_PM_PASSWORD = 2002;
 constexpr int ID_PM_LIST = 2003;
 constexpr int ID_PM_ADD = 2004;
@@ -260,61 +265,6 @@ std::wstring Hex8(uint32_t value)
 // 값 데이터: ID + 이름HEX + 비밀번호HEX + "#" + CRC32 (data)
 // 반환: true = 레지스트리 쓰기 성공, false = 열기/쓰기 실패.
 // 주의: HEX 인코딩은 암호화가 아니므로 값을 읽으면 비밀번호를 복원할 수 있다.
-bool SaveEntryToRegistry(
-    unsigned int number,
-    const std::wstring& name,
-    const std::wstring& password)
-{
-    // Registry value name: number_name
-    std::wstring valueName =
-        std::to_wstring(number) + L"_" + name;
-
-    // Registry data: number + name HEX + password HEX
-    std::wstring data =
-        std::to_wstring(number) +
-        EncodeHex(name) +
-        EncodeHex(password);
-
-    // Append CRC-32.
-    data += L"#" + Hex8(CalculateCrc32(data));
-
-    HKEY key = nullptr;
-
-    LONG status = RegCreateKeyExW(
-        HKEY_CURRENT_USER,
-        REGISTRY_PATH,
-        0,
-        nullptr,
-        REG_OPTION_NON_VOLATILE,
-        KEY_SET_VALUE,
-        nullptr,
-        &key,
-        nullptr
-    );
-
-    if (status != ERROR_SUCCESS)
-        return false;
-
-    DWORD byteCount = static_cast<DWORD>(
-        (data.size() + 1) * sizeof(wchar_t)
-        );
-
-    status = RegSetValueExW(
-        key,
-        valueName.c_str(),
-        0,
-        REG_SZ,
-        reinterpret_cast<const BYTE*>(data.c_str()),
-        byteCount
-    );
-
-    RegCloseKey(key);
-
-    return status == ERROR_SUCCESS;
-}
-////////////////////////////////////////////////////////////////////////////////////////////
-
-
 // Load all password entries from the registry.
 // 마스터 암호가 설정 안 되었을 시 레지스트리에 평문으로 저장된 암호들을 불러오기 위해 사용되는 함수
 // REGISTRY_PATH 아래의 기존 REG_SZ 비밀번호들을 읽는다.
@@ -322,8 +272,8 @@ bool SaveEntryToRegistry(
 // ④ ID순 정렬/중복 검사 → ⑤ 전역 g_entries와 g_nextId 갱신.
 // 반환: true = 로드 성공(저장된 항목이 없어도 true), false = 손상·읽기 실패.
 bool LoadEntriesFromRegistry(
-    std::vector<PasswordEntry>& entries = g_entries,
-    unsigned int& nextId = g_nextId)
+    std::vector<PasswordEntry>& entries,
+    unsigned int& nextId)
 {
     HKEY key = nullptr;
 
@@ -594,101 +544,25 @@ bool DeleteEntryFromRegistry(const PasswordEntry& entry)
 ///////////////////////////////////////////////////////////////////////////////////////////
 // 마스터 암호를 검증하고 암호화된 비밀번호들을
 // 기존 평문 저장 형식으로 되돌립니다.
-bool RemoveMasterPassword(
-    const std::wstring& master,
-    bool& cleanupOk,
-    bool& masterCheckRejected)
+bool LoadInitialUnencrypted()
 {
-    cleanupOk = true;
-    masterCheckRejected = false;
-
-    std::vector<PasswordEntry> restored;
-    unsigned int nextId = 1;
-
-    // 1. 마스터 암호 검증 및 모든 비밀번호 복호화.
-    if (!UnlockEncryptedStorage(
-        master, restored, nextId, &masterCheckRejected))
-        return false;
-
-    bool ok = true;
-
-    // 2. 복호화된 비밀번호들을 기존 평문 형식으로 저장.
-    for (const auto& entry : restored)
-    {
-        if (!SaveEntryToRegistry(
-            entry.id,
-            entry.name,
-            entry.password))
-        {
-            ok = false;
-            break;
-        }
-    }
-
-    // 3. 저장된 평문 데이터를 다시 읽어 정상 저장 여부 확인.
-    std::vector<PasswordEntry> checked;
-    unsigned int checkedNextId = 1;
-
-    if (ok)
-    {
-        ok = LoadEntriesFromRegistry(checked, checkedNextId) &&
-            checked.size() == restored.size() &&
-            checkedNextId == nextId &&
-            std::equal(
-                restored.begin(),
-                restored.end(),
-                checked.begin(),
-                [](const PasswordEntry& a,
-                    const PasswordEntry& b)
-                {
-                    return a.id == b.id &&
-                        a.name == b.name &&
-                        a.password == b.password;
-                }
-            );
-    }
-
-    // 검증에 사용한 임시 비밀번호 제거.
-    for (auto& entry : checked)
-    {
-        WipeText(entry.password);
-    }
-
-    checked.clear();
-
-    // 4. 평문 저장이 확인되면 암호화 모드 해제.
-    if (ok)
-    {
-        ok = FinishMasterPasswordRemoval(cleanupOk);
-    }
-
-    // 실패하면 복원 과정에서 저장한 평문을 제거합니다.
-    // 기존 암호문과 KDF 정보는 유지됩니다.
-    if (!ok)
-    {
-        cleanupOk = DeleteLegacyPlaintextEntries(restored);
-
-        for (auto& entry : restored)
-        {
-            WipeText(entry.password);
-        }
-
-        return false;
-    }
-
-    // 5. 기존 메모리 목록을 복원된 목록으로 교체.
-    for (auto& entry : g_entries)
-    {
-        WipeText(entry.password);
-    }
-
-    g_entries = std::move(restored);
-    g_nextId = nextId;
-
+    bool fileVault = false;
+    if (!HybridHasFileVault(fileVault)) return false;
+    if (fileVault) return HybridLoadUnencrypted(g_entries, g_nextId);
+    // Original plaintext registry format is read only for backward compatibility.
+    std::vector<PasswordEntry> legacy;
+    if (!LoadEntriesFromRegistry(legacy, g_nextId)) return false;
+    for (auto& e : legacy)
+        g_entries.push_back({e.id, std::move(e.name), L"", std::move(e.password), L""});
     return true;
 }
-//////////////////////////////////////////////////////////////////////////////////////////
-// 
+
+void ReportHybridWarning(HWND owner)
+{
+    auto warning = HybridLastError();
+    if (!warning.empty()) MessageBoxW(owner, warning.c_str(), L"HEimdall", MB_OK | MB_ICONWARNING);
+}
+
 // Refresh the password manager's visible list.
 void RefreshListBox()
 {
@@ -847,27 +721,39 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam)
     case WM_CREATE:
     {
         CreateControl(
-            hWnd, L"STATIC", L"Entry name",
-            0, 0, 20, 18, 245, 20, 0
+            hWnd, L"STATIC", L"Service name",
+            0, 0, 20, 18, 160, 20, 0
+        );
+
+        CreateControl(
+            hWnd, L"STATIC", L"ID (or Email)",
+            0, 0, 185, 18, 175, 20, 0
         );
 
         CreateControl(
             hWnd, L"STATIC", L"Password",
-            0, 0, 285, 18, 245, 20, 0
+            0, 0, 365, 18, 165, 20, 0
         );
 
         g_nameEdit = CreateControl(
             hWnd, L"EDIT", L"",
             WS_TABSTOP | ES_AUTOHSCROLL,
             WS_EX_CLIENTEDGE,
-            20, 43, 245, 28, ID_PM_NAME
+            20, 43, 160, 28, ID_PM_NAME
         );
+
+        g_usernameEdit = CreateControl(
+            hWnd, L"EDIT", L"", WS_TABSTOP | ES_AUTOHSCROLL,
+            WS_EX_CLIENTEDGE, 185, 43, 175, 28, ID_PM_USERNAME
+        );
+        SendMessageW(g_nameEdit, EM_SETLIMITTEXT, 1024, 0);
+        SendMessageW(g_usernameEdit, EM_SETLIMITTEXT, 1024, 0);
 
         g_passwordEdit = CreateControl(
             hWnd, L"EDIT", L"",
             WS_TABSTOP | ES_PASSWORD | ES_AUTOHSCROLL,
             WS_EX_CLIENTEDGE,
-            285, 43, 245, 28, ID_PM_PASSWORD
+            365, 43, 165, 28, ID_PM_PASSWORD
         );
 
         CreateControl(
@@ -944,10 +830,21 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam)
         g_statusLabel = CreateControl(
             hWnd,
             L"STATIC",
-            L"Demo - Registry HEX storage. Not encrypted.",
+            L"Not encrypted - master password required for Add.",
             0, 0, 20, 449, 510, 20, 0
         );
 
+        SendMessageW(g_passwordEdit, EM_SETLIMITTEXT, 32767, 0);
+        if (!g_nameEdit || !g_usernameEdit || !g_passwordEdit || !g_listBox || !g_statusLabel) return -1;
+        if (!HybridInitialize())
+        {
+            ReportHybridWarning(hWnd);
+            EnableWindow(GetDlgItem(hWnd, ID_PM_MASTER), FALSE);
+            EnableWindow(GetDlgItem(hWnd, ID_PM_ADD), FALSE);
+            EnableWindow(GetDlgItem(hWnd, ID_PM_LOAD), FALSE);
+            EnableWindow(GetDlgItem(hWnd, ID_PM_DELETE), FALSE);
+            return 0;
+        }
         // Check the registry state BEFORE loading passwords.
         bool enabled = false;
 
@@ -973,8 +870,8 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam)
         SetWindowTextW(
             g_statusLabel,
             enabled
-            ? L"Encrypted: AES-256-GCM / PBKDF2-HMAC-SHA256"
-            : L"Demo - Registry HEX storage. Not encrypted."
+            ? L"Encrypted: CKKS + AES-256-GCM / .bin storage"
+            : L"Not encrypted - master password required for Add."
         );
 
         SetWindowTextW(
@@ -992,7 +889,7 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam)
 
             PostMessageW(hWnd, WM_PM_UNLOCK, 0, 0);
         }
-        else if (LoadEntriesFromRegistry())
+        else if (LoadInitialUnencrypted())
         {
             g_storageReady = true;
             RefreshListBox();
@@ -1006,7 +903,7 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam)
         {
             MessageBoxW(
                 hWnd,
-                L"레지스트리 평문 목록을 읽지 못했습니다.\n"
+                L"기존 평문 목록을 읽지 못했습니다.\n"
                 L"기존 데이터를 보호하기 위해 Add와 Delete를 비활성화합니다.",
                 L"Error",
                 MB_OK | MB_ICONERROR
@@ -1053,26 +950,8 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam)
         // ===== 마스터 암호 삭제 버튼 이벤트 시작 =====
         case ID_PM_MASTER_DELETE:
         {
-            if (!g_storageReady || !g_masterEnabled)
-                break;
-
-            int answer = MessageBoxW(
-                hWnd,
-                L"마스터 암호를 삭제하면 저장된 모든 비밀번호가\n"
-                L"암호화되지 않은 상태로 레지스트리에 저장됩니다.\n\n"
-                L"계속하시겠습니까?",
-                L"마스터 암호 삭제",
-                MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2
-            );
-
-            if (answer == IDYES)
-            {
-                ShowMasterPasswordWindow(
-                    hWnd,
-                    MasterMode::DeleteMaster
-                );
-            }
-
+            // Existing button remains hidden. Do not create unencrypted credential files.
+            MessageBoxW(hWnd, L"마스터 암호 삭제는 지원하지 않습니다.", L"HEimdall", MB_OK | MB_ICONINFORMATION);
             break;
         }
         // ===== 마스터 암호 삭제 버튼 이벤트 끝 =====
@@ -1089,11 +968,11 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam)
             std::wstring password =
                 ReadControlText(g_passwordEdit);
 
-            if (name.empty() || password.empty())
+            if (name.empty() || ReadControlText(g_usernameEdit).empty() || password.empty())
             {
                 MessageBoxW(
                     hWnd,
-                    L"Please enter a name and password.",
+                    L"Please enter a service name, ID (or Email), and password.",
                     L"Warning",
                     MB_OK | MB_ICONWARNING
                 );
@@ -1133,39 +1012,7 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam)
                 break;
             }
 
-            /*
-            // Plaintext mode.
-            if (!SaveEntryToRegistry(
-                g_nextId,
-                name,
-                password))
-            {
-                MessageBoxW(
-                    hWnd,
-                    L"레지스트리에 비밀번호를 저장하지 못했습니다.",
-                    L"Error",
-                    MB_OK | MB_ICONERROR
-                );
 
-                WipeText(password);
-                break;
-            }
-
-            g_entries.push_back({
-                g_nextId, name, password
-            });
-
-            WipeText(password);
-
-            ++g_nextId;
-
-            RefreshListBox();
-
-            SetWindowTextW(g_nameEdit, L"");
-            SetWindowTextW(g_passwordEdit, L"");
-
-            break;
-            */
         }
 
         // Load the selected password
@@ -1184,10 +1031,23 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam)
                     break;
                 }
 
-                const PasswordEntry& entry = g_entries[index];
-
-                SetWindowTextW(g_nameEdit, entry.name.c_str());
-                SetWindowTextW(g_passwordEdit, entry.password.c_str());
+                if (index < 0 || static_cast<size_t>(index) >= g_entries.size()) break;
+                const HybridEntry& entry = g_entries[index];
+                if (g_masterEnabled)
+                {
+                    // Re-authenticate before loading; no keys exist while waiting.
+                    SetWindowTextW(g_passwordEdit, L"");
+                    SetWindowTextW(g_usernameEdit, L"");
+                    ShowMasterPasswordWindow(hWnd, MasterMode::EncryptLoad);
+                    break;
+                }
+                if (!entry.fileToken.empty()) break;
+                HybridEntry selected = entry; // legacy plaintext mode only
+                SetWindowTextW(g_nameEdit, selected.name.c_str());
+                SetWindowTextW(g_usernameEdit, selected.username.c_str());
+                SetWindowTextW(g_passwordEdit, selected.password.c_str());
+                WipeText(selected.password);
+                WipeText(selected.username);
                 break;
             }
 
@@ -1207,16 +1067,21 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam)
                     break;
                 }
 
-                // Delete from the appropriate registry location.
-                bool removed = g_masterEnabled
-                    ? DeleteEncryptedEntryFromRegistry(g_entries[index])
-                    : DeleteEntryFromRegistry(g_entries[index]);
+                if (index < 0 || static_cast<size_t>(index) >= g_entries.size()) break;
+                const auto& entry = g_entries[index];
+                if (g_masterEnabled)
+                {
+                    ShowMasterPasswordWindow(hWnd, MasterMode::EncryptDelete);
+                    break;
+                }
+                bool removed = entry.fileToken.empty() &&
+                    DeleteEntryFromRegistry({entry.id, entry.name, L""});
 
                 if (!removed)
                 {
                     MessageBoxW(
                         hWnd,
-                        L"레지스트리에서 비밀번호를 삭제하지 못했습니다.",
+                        HybridLastError().empty() ? L"인증 정보 파일을 삭제하지 못했습니다." : HybridLastError().c_str(),
                         L"Error",
                         MB_OK | MB_ICONERROR
                     );
@@ -1224,12 +1089,15 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam)
                 }
 
                 WipeText(g_entries[index].password);
+                WipeText(g_entries[index].username);
 
                 g_entries.erase(g_entries.begin() + index);
 
                 RefreshListBox();
 
                 SetWindowTextW(g_nameEdit, L"");
+
+                SetWindowTextW(g_usernameEdit, L"");
                 SetWindowTextW(g_passwordEdit, L"");
                 break;
             }
@@ -1290,12 +1158,16 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam)
         break;
     case WM_DESTROY:
     {
+        if (IsWindow(g_passwordEdit)) { SetWindowTextW(g_passwordEdit, L""); SendMessageW(g_passwordEdit, EM_EMPTYUNDOBUFFER, 0, 0); }
+        if (IsWindow(g_usernameEdit)) { SetWindowTextW(g_usernameEdit, L""); SendMessageW(g_usernameEdit, EM_EMPTYUNDOBUFFER, 0, 0); }
         for (auto& entry : g_entries)
         {
             WipeText(entry.password);
+            WipeText(entry.username);
         }
 
         g_entries.clear();
+        HybridClose();
 
         PostQuitMessage(0);
         break;
@@ -1395,6 +1267,10 @@ void ShowMasterPasswordWindow(
         ? L"마스터 암호 삭제"
         : mode == MasterMode::ChangeMaster
         ? L"마스터 암호 변경"
+        : mode == MasterMode::EncryptLoad
+        ? L"인증 정보 불러오기 인증"
+        : mode == MasterMode::EncryptDelete
+        ? L"인증 정보 삭제 인증"
         : L"비밀번호 저장 인증",
         WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU,
         x, y,
@@ -1813,9 +1689,8 @@ LRESULT CALLBACK MasterWndProc(
                 bool changed =
                     g_masterEnabled &&
                     g_storageReady &&
-                    ChangeMasterPassword(
-                        oldMaster,
-                        newMaster
+                    HybridChangeMaster(
+                        oldMaster, newMaster, g_entries, g_nextId
                     );
 
                 // 3. 임시 마스터 암호 제거.
@@ -1826,14 +1701,16 @@ LRESULT CALLBACK MasterWndProc(
                 SetWindowTextW(g_masterInput, L"");
                 SetWindowTextW(newInput, L"");
                 SetWindowTextW(g_masterConfirm, L"");
+                SendMessageW(g_masterInput, EM_EMPTYUNDOBUFFER, 0, 0);
+                SendMessageW(newInput, EM_EMPTYUNDOBUFFER, 0, 0);
+                SendMessageW(g_masterConfirm, EM_EMPTYUNDOBUFFER, 0, 0);
 
                 // 4. 변경 실패.
                 if (!changed)
                 {
                     MessageBoxW(
                         hWnd,
-                        L"기존 마스터 암호 확인 또는 변경 작업에 실패했습니다.\n"
-                        L"입력한 암호를 확인하고 다시 시도해 주세요.",
+                        HybridLastError().empty() ? L"기존 마스터 암호 확인 또는 변경 작업에 실패했습니다." : HybridLastError().c_str(),
                         L"Error",
                         MB_OK | MB_ICONERROR
                     );
@@ -1843,7 +1720,12 @@ LRESULT CALLBACK MasterWndProc(
                     return 0;
                 }
 
-                // 5. 변경 성공.
+                // 5. 변경 성공. File generation and opaque file names have changed.
+                RefreshListBox();
+                SetWindowTextW(g_nameEdit, L"");
+                SetWindowTextW(g_usernameEdit, L"");
+                SetWindowTextW(g_passwordEdit, L"");
+                ReportHybridWarning(hWnd);
                 MessageBoxW(
                     hWnd,
                     L"마스터 암호가 변경되었습니다.",
@@ -1891,11 +1773,13 @@ LRESULT CALLBACK MasterWndProc(
             if (g_masterMode == MasterMode::Setup)
             {
                 success =
-                    EnableEncryptionForExistingEntries(password, g_entries);
+                    HybridSetup(password, g_entries, g_nextId);
 
                 if (success)
                 {
                     g_masterEnabled = true;
+                    g_storageReady = true;
+                    RefreshListBox();
                     // 마스터 암호 설정에 성공하면 안내 문구 숨기기.
                     ShowWindow(
                         GetDlgItem(owner, ID_PM_MASTER_GUIDE),
@@ -1904,7 +1788,7 @@ LRESULT CALLBACK MasterWndProc(
 
                     SetWindowTextW(
                         g_statusLabel,
-                        L"Encrypted: AES-256-GCM / PBKDF2-HMAC-SHA256"
+                        L"Encrypted: CKKS + AES-256-GCM / .bin storage"
                     );
 
                     SetWindowTextW(
@@ -1931,7 +1815,7 @@ LRESULT CALLBACK MasterWndProc(
             // 2. Unlock encrypted storage.
             else if (g_masterMode == MasterMode::Unlock)
             {
-                success = UnlockEncryptedStorage(
+                success = HybridUnlock(
                     password,
                     g_entries,
                     g_nextId,
@@ -1984,18 +1868,22 @@ LRESULT CALLBACK MasterWndProc(
                 if (g_storageReady &&
                     g_nextId != 0 &&
                     !name.empty() &&
+                    !ReadControlText(g_usernameEdit).empty() &&
                     !entryPassword.empty())
                 {
-                    PasswordEntry entry{
+                    HybridEntry entry{
                         g_nextId,
                         name,
-                        entryPassword
+                        ReadControlText(g_usernameEdit),
+                        entryPassword,
+                        L""
                     };
 
                     success =
-                        AddEncryptedPassword(
+                        HybridAdd(
                             password,
                             entry,
+                            g_nextId,
                             &masterCheckRejected
                         );
 
@@ -2003,85 +1891,76 @@ LRESULT CALLBACK MasterWndProc(
                     {
                         g_entries.push_back(std::move(entry));
 
-                        ++g_nextId;
 
                         RefreshListBox();
 
                         SetWindowTextW(g_nameEdit, L"");
+
+                        SetWindowTextW(g_usernameEdit, L"");
                         SetWindowTextW(g_passwordEdit, L"");
                     }
                     else
                     {
                         WipeText(entry.password);
+                        WipeText(entry.username);
                     }
                 }
 
                 WipeText(entryPassword);
             }
-            // 4. Delete the master password.
+            // Load/Delete: the owner window is disabled while authenticating.
+            // Only the currently selected entry is processed, and no keys survive the call.
+            else if (g_masterMode == MasterMode::EncryptLoad ||
+                     g_masterMode == MasterMode::EncryptDelete)
+            {
+                LRESULT index = SendMessageW(g_listBox, LB_GETCURSEL, 0, 0);
+                if (g_storageReady && g_masterEnabled && index >= 0 &&
+                    static_cast<size_t>(index) < g_entries.size())
+                {
+                    if (g_masterMode == MasterMode::EncryptLoad)
+                    {
+                        HybridEntry selected;
+                        success = HybridLoadSelected(password, g_entries[index],
+                            selected, &masterCheckRejected);
+                        // The operation-owned key objects have been destroyed. Show the chosen credential.
+                        if (success)
+                        {
+                            SetWindowTextW(g_nameEdit, selected.name.c_str());
+                            SetWindowTextW(g_usernameEdit, selected.username.c_str());
+                            SetWindowTextW(g_passwordEdit, selected.password.c_str());
+                        }
+                        WipeText(selected.password);
+                        WipeText(selected.username);
+                    }
+                    else
+                    {
+                        success = HybridDelete(password, g_entries[index], &masterCheckRejected);
+                        if (success)
+                        {
+                            WipeText(g_entries[index].password);
+                            WipeText(g_entries[index].username);
+                            g_entries.erase(g_entries.begin() + index);
+                            RefreshListBox();
+                            SetWindowTextW(g_nameEdit, L"");
+                            SetWindowTextW(g_usernameEdit, L"");
+                            SetWindowTextW(g_passwordEdit, L"");
+                        }
+                    }
+                }
+            }
+            // 4. The legacy master-removal path remains disabled.
             else if (g_masterMode == MasterMode::DeleteMaster)
             {
-                success = RemoveMasterPassword(
-                    password,
-                    cleanupOk,
-                    masterCheckRejected
-                );
-
-                if (success)
-                {
-                    // 암호화 모드 해제.
-                    g_masterEnabled = false;
-                    g_storageReady = true;
-
-                    // 기존 버튼 이름으로 복귀.
-                    SetWindowTextW(
-                        GetDlgItem(owner, ID_PM_MASTER),
-                        L"마스터 암호 설정"
-                    );
-
-                    // 마스터 암호 삭제 버튼 숨기기 및 비활성화.
-                    ShowWindow(
-                        GetDlgItem(owner, ID_PM_MASTER_DELETE),
-                        SW_HIDE
-                    );
-
-                    EnableWindow(
-                        GetDlgItem(owner, ID_PM_MASTER_DELETE),
-                        FALSE
-                    );
-
-                    // 상태 표시 문구 변경.
-                    SetWindowTextW(
-                        g_statusLabel,
-                        L"Demo - Registry HEX storage. Not encrypted."
-                    );
-
-                    RefreshListBox();
-
-                    SetWindowTextW(g_nameEdit, L"");
-                    SetWindowTextW(g_passwordEdit, L"");
-                }
-                }
+                success = HybridRemoveMaster(password, g_entries, g_nextId, cleanupOk, masterCheckRejected);
+            }
             // Clear temporary master password buffers.
             WipeText(password);
             WipeText(confirm);
 
             SetWindowTextW(g_masterInput, L"");
             SetWindowTextW(g_masterConfirm, L"");
-            // 마스터 암호 삭제 과정에서 레지스트리 정리에 실패한 경우.
-            if (g_masterMode == MasterMode::DeleteMaster && !cleanupOk)
-            {
-                MessageBoxW(
-                    hWnd,
-                    success
-                    ? L"평문 모드로 전환했지만 기존 암호화 데이터의\n"
-                    L"정리를 완료하지 못했습니다."
-                    : L"마스터 암호 삭제에 실패했으며 복원 과정에서\n"
-                    L"저장한 일부 평문을 제거하지 못했을 수 있습니다.",
-                    L"Warning",
-                    MB_OK | MB_ICONWARNING
-                );
-            }   
+            SendMessageW(g_masterInput, EM_EMPTYUNDOBUFFER, 0, 0);
+            SendMessageW(g_masterConfirm, EM_EMPTYUNDOBUFFER, 0, 0);
             if (!success)
             {
                 // 1. 암호 관리자 잠금 해제 중 마스터 암호 인증 실패.
@@ -2090,7 +1969,7 @@ LRESULT CALLBACK MasterWndProc(
                 {
                     MessageBoxW(
                         hWnd,
-                        L"마스터 암호가 틀렸습니다.\n"
+                        L"마스터 암호가 일치하지 않거나 인증 데이터가 손상되었습니다.\n"
                         L"마스터 암호를 확인해 주세요.",
                         L"경고",
                         MB_OK | MB_ICONWARNING
@@ -2100,6 +1979,8 @@ LRESULT CALLBACK MasterWndProc(
                 // 2. 비밀번호 저장 또는 마스터 암호 삭제 중 인증 실패.
                 else if (masterCheckRejected &&
                     (g_masterMode == MasterMode::EncryptAdd ||
+                        g_masterMode == MasterMode::EncryptLoad ||
+                        g_masterMode == MasterMode::EncryptDelete ||
                         g_masterMode == MasterMode::DeleteMaster))
                 {
                     MessageBoxW(
@@ -2113,37 +1994,18 @@ LRESULT CALLBACK MasterWndProc(
                 // 3. 마스터 암호 인증 실패 이외의 기존 오류 처리.
                 else
                 {
-                    MessageBoxW(
-                        hWnd,
-                        L"암호 확인 또는 레지스트리 처리에 실패했습니다.\n"
-                        L"기존 데이터를 보호하기 위해 작업을 중단합니다.",
-                        L"Error",
-                        MB_OK | MB_ICONERROR
-                    );
+                    auto detail = HybridLastError();
+                    if (detail.empty()) detail = L"암호 확인 또는 저장소 처리에 실패했습니다.";
+                    MessageBoxW(hWnd, detail.c_str(), L"Error", MB_OK | MB_ICONERROR);
                 }
 
                 return 0;
             }
 
-            MasterMode completedMode = g_masterMode;
-
             DestroyWindow(hWnd);
 
-            // Remove old plaintext registry entries.
-            if (completedMode == MasterMode::Setup ||
-                completedMode == MasterMode::Unlock)
-            {
-                if (!DeleteLegacyPlaintextEntries(g_entries))
-                {
-                    MessageBoxW(
-                        owner,
-                        L"암호화된 데이터는 저장되었지만 기존 평문 항목 일부를\n"
-                        L"레지스트리에서 삭제하지 못했습니다. 추가 확인이 필요합니다.",
-                        L"Warning",
-                        MB_OK | MB_ICONWARNING
-                    );
-                }
-            }
+            // HybridCrypto handles legacy cleanup only after committing the file vault.
+            ReportHybridWarning(owner);
 
             return 0;
         }
@@ -2180,6 +2042,12 @@ LRESULT CALLBACK MasterWndProc(
         bool closeProgram =
             g_masterMode == MasterMode::Unlock &&
             !g_storageReady;
+
+        // Clear the master edit controls before destroying the dialog (including Cancel).
+        if (g_masterInput) { SetWindowTextW(g_masterInput, L""); SendMessageW(g_masterInput, EM_EMPTYUNDOBUFFER, 0, 0); }
+        if (g_masterConfirm) { SetWindowTextW(g_masterConfirm, L""); SendMessageW(g_masterConfirm, EM_EMPTYUNDOBUFFER, 0, 0); }
+        if (HWND newInput = GetDlgItem(hWnd, ID_MASTER_NEW))
+        { SetWindowTextW(newInput, L""); SendMessageW(newInput, EM_EMPTYUNDOBUFFER, 0, 0); }
 
         // 현재 창을 먼저 제거합니다.
         if (DestroyWindow(hWnd))
@@ -2362,7 +2230,7 @@ LRESULT CALLBACK RecoveryWndProc(
                 return 0;
 
             // 레지스트리 초기화.
-            if (!ResetPasswordManagerStorage())
+            if (!HybridReset())
             {
                 MessageBoxW(
                     hWnd,
@@ -2376,10 +2244,12 @@ LRESULT CALLBACK RecoveryWndProc(
                 return 0;
             }
 
+            ReportHybridWarning(hWnd);
             // 메모리에 있는 비밀번호 초기화.
             for (auto& entry : g_entries)
             {
                 WipeText(entry.password);
+                WipeText(entry.username);
             }
 
             g_entries.clear();
@@ -2418,13 +2288,15 @@ LRESULT CALLBACK RecoveryWndProc(
             // 암호화 상태 표시 문구 복원.
             SetWindowTextW(
                 g_statusLabel,
-                L"Demo - Registry HEX storage. Not encrypted."
+                L"Not encrypted - master password required for Add."
             );
 
             // 비밀번호 목록 및 입력란 초기화.
             RefreshListBox();
 
             SetWindowTextW(g_nameEdit, L"");
+
+            SetWindowTextW(g_usernameEdit, L"");
             SetWindowTextW(g_passwordEdit, L"");
 
             // 기본 기능 다시 활성화.
