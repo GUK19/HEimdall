@@ -1,17 +1,20 @@
-<h1>Secure password manager, HEimdall</h1>
-<p>A hybrid architecture with AES and HE.</p>
+<h1>Secure Credential Manager, HEimdall</h1>
+
 
 ### Introduction
 HEimdall is a desktop software project for securely storing credentials such as email addresses, IDs, and passwords.
 
-The project explores the selective use of symmetric-key encryption and homomorphic encryption, considering data processing efficiency and the minimization of plaintext exposure in memory.
+The project applies fully homomorphic encryption to minimize plaintext exposure in memory.
 
-Future goals include implementing credential search and duplicate password detection on encrypted data using Microsoft SEAL, and comparing security and computational efficiency with AES encryption.
+Future work includes implementing credential search and duplicate password detection on encrypted data using Microsoft SEAL.
+
 
 ### References
 
-1. [Proton Pass](https://proton.me/pass) - Proton AG.
-2. [1Password](https://1password.com/) - AgileBits Inc.
+1. [1Password](https://1password.com/) - AgileBits Inc.
+2. [Bitwarden](https://bitwarden.com/) - Bitwarden Inc.
+3. [Proton Pass](https://proton.me/pass) - Proton AG.
+
 
 
 ### Current Functionality
