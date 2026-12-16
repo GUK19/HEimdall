@@ -870,7 +870,7 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT message, WPARAM wParam, LPARAM lParam)
         SetWindowTextW(
             g_statusLabel,
             enabled
-            ? L"Encrypted: CKKS + AES-256-GCM / .bin storage"
+            ? L"Encrypted: CKKS / .bin storage"
             : L"Not encrypted - master password required for Add."
         );
 
@@ -1788,7 +1788,7 @@ LRESULT CALLBACK MasterWndProc(
 
                     SetWindowTextW(
                         g_statusLabel,
-                        L"Encrypted: CKKS + AES-256-GCM / .bin storage"
+                        L"Encrypted: CKKS / .bin storage"
                     );
 
                     SetWindowTextW(

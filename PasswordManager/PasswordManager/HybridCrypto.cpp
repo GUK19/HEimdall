@@ -707,7 +707,7 @@ namespace {
         return parse(b);
     }
     void validateEntry(const HybridEntry& e){
-        require(e.id&& !e.name.empty() &&e.name.size()<=MaxText&&e.username.size()<=MaxText&&!e.password.empty()&&e.password.size()<=MaxPassword&&e.name.find(L'\0')==std::wstring::npos&&e.username.find(L'\0')==std::wstring::npos&&e.password.find(L'\0')==std::wstring::npos,L"인증 정보 길이 또는 형식 오류");
+        require(e.id&& !e.name.empty() &&e.name.size()<=MaxText&&e.username.size()<=MaxText&&!e.password.empty()&& e.password.size() <= MaxText &&e.name.find(L'\0')==std::wstring::npos&&e.username.find(L'\0')==std::wstring::npos&&e.password.find(L'\0')==std::wstring::npos,L"인증 정보 길이 또는 형식 오류");
     }
     void saveEncrypted(OperationKeys& s,const std::wstring& g,const HybridEntry& e,const std::wstring& t){
         validateEntry(e);
@@ -715,11 +715,7 @@ namespace {
         f[0]=sealId(s,e.id);
         f[1]=sealText(s,e.name);
         f[2]=sealText(s,e.username);
-        SensitiveBytes pw;
-        pw.b=textBytes(e.password);
-        f[3].resize(28+pw.b.size());
-        auto aad=aadFor(f);
-        f[3]=aesEncrypt(s.aes.b,pw.b,aad);
+        f[3] = sealText(s, e.password);
 
         // Validate CKKS rounding and AES-GCM before publishing a record.
         SensitiveEntry check;
@@ -727,10 +723,9 @@ namespace {
         check.e.name=unsealText(s,f[1]);
         check.e.username=unsealText(s,f[2]);
 
-        SensitiveBytes recovered;
-        recovered.b=aesDecrypt(s.aes.b,f[3],aad);
+        check.e.password = unsealText(s, f[3]);
 
-        require(check.e.id==e.id&&check.e.name==e.name&&check.e.username==e.username&&recovered.b==pw.b,L"레코드 암호화 재검증 실패");
+        require(check.e.id == e.id && check.e.name == e.name && check.e.username == e.username && check.e.password == e.password, L"레코드 암호화 재검증 실패");
 
         Bytes b=header(f);
         for(auto& x:f)append(b,x);
@@ -747,9 +742,7 @@ namespace {
         out.e.fileToken=t;
         if(full){
             out.e.username=unsealText(s,f[2]);
-            SensitiveBytes pw;
-            pw.b=aesDecrypt(s.aes.b,f[3],aadFor(f));
-            out.e.password=readText(pw.b,MaxPassword);
+            out.e.password = unsealText(s, f[3]);
             validateEntry(out.e);
         }
         return std::move(out.e);
