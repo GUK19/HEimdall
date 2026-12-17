@@ -19,10 +19,11 @@ Future work includes implementing credential search and duplicate password detec
 
 ### Current Functionality
 
-Once a master password is set, passwords are encrypted and stored in the Windows Registry.
+Once a master password is set, each credential is encrypted and stored in a separate .bin file within a randomly named subdirectory under %LOCALAPPDATA%\HEimdall\Vault\.
 
 The master password must be entered when launching the application, saving a new password, or setting or changing the master password itself.
 
-The master password and the encryption and decryption keys generated from it(the master password) are not stored in the Registry. Instead, only the public parameters needed to generate the keys are stored. These parameters allow the same keys to be generated again whenever the user enters the master password.
+The master password and the encryption/decryption keys derived from it are not persistently stored on disk; they are present in memory only while needed.
+
 
 
