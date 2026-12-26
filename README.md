@@ -6,7 +6,7 @@ HEimdall is a desktop software project for securely storing credentials such as 
 
 The project applies fully homomorphic encryption to minimize plaintext exposure in memory.
 
-Future work includes implementing credential search and duplicate password detection on encrypted data using Microsoft SEAL.
+Future work includes implementing credential search and duplicate password detection on encrypted data using Zama's TFHE-rs.
 
 
 ### References
